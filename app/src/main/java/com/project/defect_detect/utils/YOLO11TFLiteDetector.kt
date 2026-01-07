@@ -6,6 +6,7 @@ import android.util.Log
 import org.tensorflow.lite.Delegate
 import org.tensorflow.lite.Interpreter
 import org.tensorflow.lite.gpu.GpuDelegate
+import org.tensorflow.lite.gpu.GpuDelegateFactory
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.min
@@ -40,25 +41,43 @@ class YOLO11TFLiteDetector(context: Context) {
             .order(ByteOrder.nativeOrder())
 
     init {
-        val modelBytes = context.assets.open("yolo11n_int8.tflite").use { it.readBytes() }
-        val modelBuffer = ByteBuffer.allocateDirect(modelBytes.size)
+        val modelBytes = context.assets
+            .open("yolo11n_float16.tflite")
+            .use { it.readBytes() }
+
+        val modelBuffer = ByteBuffer
+            .allocateDirect(modelBytes.size)
             .order(ByteOrder.nativeOrder())
-        modelBuffer.put(modelBytes)
-        modelBuffer.rewind()
+            .apply {
+                put(modelBytes)
+                rewind()
+            }
 
         val options = Interpreter.Options()
-        options.setNumThreads(4)
+
+        // ❗ REQUIRED: disable XNNPACK or GPU will be ignored
+        options.setUseXNNPACK(false)
+        options.setNumThreads(1) // GPU does not use CPU threads
 
         try {
-            gpuDelegate = GpuDelegate()
+            val gpuOptions = GpuDelegateFactory.Options().apply {
+                setInferencePreference(
+                    GpuDelegateFactory.Options.INFERENCE_PREFERENCE_FAST_SINGLE_ANSWER
+                )
+                setPrecisionLossAllowed(true)
+            }
+
+            gpuDelegate = GpuDelegate(gpuOptions)
             options.addDelegate(gpuDelegate)
-            Log.i("executor", "GPU delegate enabled")
+
+            Log.i(TAG, "GPU delegate ATTACHED")
         } catch (t: Throwable) {
-            Log.w("executor", "GPU unavailable, using CPU", t)
+            Log.e(TAG, "GPU delegate FAILED, CPU fallback", t)
         }
 
         interpreter = Interpreter(modelBuffer, options)
     }
+
 
     // ---------- ROTATION FIX ----------
     fun rotateBitmap(bitmap: Bitmap, rotation: Int): Bitmap {
