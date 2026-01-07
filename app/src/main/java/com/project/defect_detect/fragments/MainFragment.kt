@@ -4,18 +4,13 @@ import android.Manifest
 import android.content.ContentValues
 import android.graphics.RectF
 import android.os.Bundle
-import android.os.Handler
-import android.os.Looper
 import android.provider.MediaStore
-import android.util.Log
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Toast
 import androidx.camera.core.*
 import androidx.camera.lifecycle.ProcessCameraProvider
-import androidx.camera.video.*
-import androidx.camera.video.VideoCapture
 import androidx.camera.view.transform.CoordinateTransform
 import androidx.camera.view.transform.ImageProxyTransformFactory
 import androidx.core.content.ContextCompat
@@ -39,33 +34,16 @@ class MainFragment : Fragment() {
     private lateinit var analysisExecutor: ExecutorService
 
     private var imageCapture: ImageCapture? = null
-    private var videoCapture: VideoCapture<Recorder>? = null
     private var imageAnalyzer: ImageAnalysis? = null
-    private var recording: Recording? = null
     private var cameraProvider: ProcessCameraProvider? = null
 
-    private var isVideoMode = false
     private val mainExecutor by lazy { ContextCompat.getMainExecutor(requireContext()) }
 
     private var frameCounter = 0
     private val PROCESS_EVERY_N_FRAMES = 2
 
-    private val timerHandler = Handler(Looper.getMainLooper())
-    private var elapsedSeconds = 0
-
-    private val timerRunnable = object : Runnable {
-        override fun run() {
-            elapsedSeconds++
-            val m = elapsedSeconds / 60
-            val s = elapsedSeconds % 60
-            binding.timerText.text = String.format(Locale.US, "%02d:%02d", m, s)
-            timerHandler.postDelayed(this, 1000)
-        }
-    }
-
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        isVideoMode = requireArguments().getString(ARG_TITLE).equals("Video", true)
         tfliteDetector = YOLO11TFLiteDetector(requireContext())
         analysisExecutor = Executors.newSingleThreadExecutor()
     }
@@ -83,14 +61,9 @@ class MainFragment : Fragment() {
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         permissionsHandler = PermissionHandler(this, requireActivity())
         setupButtons()
-        updateControlsVisibility()
 
         permissionsHandler.request(Manifest.permission.CAMERA) {
             granted { startCamera() }
-        }
-
-        if (isVideoMode && !permissionsHandler.isGranted(Manifest.permission.RECORD_AUDIO)) {
-            permissionsHandler.request(Manifest.permission.RECORD_AUDIO) {}
         }
     }
 
@@ -98,14 +71,6 @@ class MainFragment : Fragment() {
         binding.captureButton.setOnClickListener {
             it.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
             takePhoto()
-        }
-        binding.recordButton.setOnClickListener {
-            it.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
-            startRecording()
-        }
-        binding.stopButton.setOnClickListener {
-            it.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
-            stopRecording()
         }
     }
 
@@ -143,19 +108,11 @@ class MainFragment : Fragment() {
             .addUseCase(preview)
             .addUseCase(imageAnalyzer!!)
 
-        if (!isVideoMode) {
-            imageCapture = ImageCapture.Builder()
-                .setTargetRotation(rotation)
-                .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
-                .build()
-            group.addUseCase(imageCapture!!)
-        } else {
-            val recorder = Recorder.Builder()
-                .setQualitySelector(QualitySelector.from(Quality.FHD))
-                .build()
-            videoCapture = VideoCapture.withOutput(recorder)
-            group.addUseCase(videoCapture!!)
-        }
+        imageCapture = ImageCapture.Builder()
+            .setTargetRotation(rotation)
+            .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
+            .build()
+        group.addUseCase(imageCapture!!)
 
         binding.previewView.viewPort?.let { group.setViewPort(it) }
 
@@ -234,74 +191,7 @@ class MainFragment : Fragment() {
             })
     }
 
-    private fun startRecording() {
-        if (recording != null) return
-        val video = videoCapture ?: return
-
-        val name = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US)
-            .format(System.currentTimeMillis())
-
-        val values = ContentValues().apply {
-            put(MediaStore.MediaColumns.DISPLAY_NAME, "VID_$name")
-            put(MediaStore.MediaColumns.MIME_TYPE, "video/mp4")
-            put(MediaStore.MediaColumns.RELATIVE_PATH, "Pictures/Defect-Detect")
-        }
-
-        val options = MediaStoreOutputOptions.Builder(
-            requireActivity().contentResolver,
-            MediaStore.Video.Media.EXTERNAL_CONTENT_URI
-        ).setContentValues(values).build()
-
-        var pending = video.output.prepareRecording(requireContext(), options)
-
-        if (permissionsHandler.isGranted(Manifest.permission.RECORD_AUDIO)) {
-            try {
-                pending = pending.withAudioEnabled()
-            } catch (e: SecurityException) {
-                Log.e("MainFragment", "Audio permission denied", e)
-            }
-        }
-
-        recording = pending.start(mainExecutor) { event ->
-            when (event) {
-                is VideoRecordEvent.Start -> {
-                    elapsedSeconds = 0
-                    binding.timerText.visibility = View.VISIBLE
-                    binding.recordButton.visibility = View.GONE
-                    binding.stopButton.visibility = View.VISIBLE
-                    timerHandler.postDelayed(timerRunnable, 1000)
-                }
-
-                is VideoRecordEvent.Finalize -> {
-                    stopTimerUI()
-                    recording = null
-                    updateControlsVisibility()
-                }
-            }
-        }
-    }
-
-    private fun stopRecording() {
-        recording?.stop()
-        recording = null
-    }
-
-    private fun updateControlsVisibility() {
-        val recordingActive = recording != null
-        binding.captureButton.visibility = if (isVideoMode) View.GONE else View.VISIBLE
-        binding.recordButton.visibility =
-            if (isVideoMode && !recordingActive) View.VISIBLE else View.GONE
-        binding.stopButton.visibility = if (recordingActive) View.VISIBLE else View.GONE
-        binding.timerText.visibility = if (recordingActive) View.VISIBLE else View.GONE
-    }
-
-    private fun stopTimerUI() {
-        timerHandler.removeCallbacks(timerRunnable)
-        binding.timerText.visibility = View.GONE
-    }
-
     override fun onDestroyView() {
-        recording?.close()
         analysisExecutor.shutdown()
         tfliteDetector.close()
         cameraProvider?.unbindAll()
