@@ -20,6 +20,9 @@ class YOLO11Detector(context: Context) {
     private val inputBuffer: FloatBuffer = FloatBuffer.allocate(1 * 3 * imgSize * imgSize)
     private val pixels = IntArray(imgSize * imgSize)
 
+    private var detections: List<YOLO11Detector.Detection> = emptyList()
+
+
     init {
         val modelBytes = context.assets.open("yolo11n.onnx").readBytes()
         val options = SessionOptions()
@@ -55,7 +58,7 @@ class YOLO11Detector(context: Context) {
             }
         }
         session = env.createSession(modelBytes, options)
-        Log.i("YOLO11Detector", if (nnapiEnabled) "Execution provider: NNAPI (may use GPU/DSP/CPU)" else "Execution provider: XNNPACK (CPU)")
+        Log.i("Executor", if (nnapiEnabled) "Execution provider: NNAPI (may use GPU/DSP/CPU)" else "Execution provider: XNNPACK (CPU)")
     }
 
     data class Detection(val box: RectF, val confidence: Float, val label: Int)
@@ -106,6 +109,7 @@ class YOLO11Detector(context: Context) {
                 val t = (cy - h / 2f) * imgH / imgSize
                 val r = (cx + w / 2f) * imgW / imgSize
                 val b = (cy + h / 2f) * imgH / imgSize
+                Log.d("coords", "Detection $i left=$l top=$t right=$r bottom=$b conf=$confidence")
                 result.add(Detection(RectF(l, t, r, b), confidence, classIndex))
             }
         }
