@@ -1,8 +1,9 @@
 package com.project.defect_detect.utils
 
 import android.content.Context
-import android.graphics.*
+import android.graphics.RectF
 import android.util.Log
+import androidx.camera.core.ImageProxy
 import org.tensorflow.lite.Delegate
 import org.tensorflow.lite.Interpreter
 import org.tensorflow.lite.gpu.GpuDelegate
@@ -26,14 +27,21 @@ class YOLO11TFLiteDetector(context: Context) {
         private const val CONF_THRESHOLD = 0.15f
         private const val PHONE_CLASS_ID = 67
         private const val MAX_DETECTIONS = 300
-        private const val INV_255 = 0.003921569f
+        private const val INV_255 = 1f / 255f
     }
+
+    // ------------------------------------------------------------
+    // TFLITE
+    // ------------------------------------------------------------
 
     private val interpreter: Interpreter
     private var gpuDelegate: Delegate? = null
     private var nnapiDelegate: Delegate? = null
 
-    // Buffers
+    // ------------------------------------------------------------
+    // BUFFERS (NO ALLOCATIONS AT RUNTIME)
+    // ------------------------------------------------------------
+
     private val inputBuffer =
         ByteBuffer.allocateDirect(INPUT_SIZE * INPUT_SIZE * 3 * 4)
             .order(ByteOrder.nativeOrder())
@@ -41,8 +49,6 @@ class YOLO11TFLiteDetector(context: Context) {
     private val outputBuffer =
         ByteBuffer.allocateDirect(MAX_DETECTIONS * 6 * 4)
             .order(ByteOrder.nativeOrder())
-
-    private val pixels = IntArray(INPUT_SIZE * INPUT_SIZE)
 
     init {
         val modelBytes = context.assets
@@ -62,7 +68,7 @@ class YOLO11TFLiteDetector(context: Context) {
             setNumThreads(4)
         }
 
-        // ---------- GPU ----------
+        // GPU delegate
         try {
             val gpuOptions = GpuDelegateFactory.Options().apply {
                 setInferencePreference(
@@ -73,17 +79,17 @@ class YOLO11TFLiteDetector(context: Context) {
             gpuDelegate = GpuDelegate(gpuOptions)
             options.addDelegate(gpuDelegate!!)
             Log.i(TAG, "GPU delegate attached")
-        } catch (t: Throwable) {
+        } catch (_: Throwable) {
             Log.w(TAG, "GPU unavailable")
         }
 
-        // ---------- NNAPI ----------
+        // NNAPI fallback
         if (gpuDelegate == null) {
             try {
                 nnapiDelegate = NnApiDelegate()
                 options.addDelegate(nnapiDelegate!!)
                 Log.i(TAG, "NNAPI delegate attached")
-            } catch (t: Throwable) {
+            } catch (_: Throwable) {
                 Log.w(TAG, "NNAPI unavailable")
             }
         }
@@ -91,72 +97,92 @@ class YOLO11TFLiteDetector(context: Context) {
         interpreter = Interpreter(modelBuffer, options)
     }
 
-    // ============================================================
-    // BITMAP PREPROCESSING
-    // ============================================================
+    // ------------------------------------------------------------
+    // PUBLIC API
+    // ------------------------------------------------------------
 
-    private data class LetterboxResult(
-        val bitmap: Bitmap,
-        val scale: Float,
-        val padX: Int,
-        val padY: Int
-    )
-
-    private fun letterbox(src: Bitmap): LetterboxResult {
-        val scale = min(
-            INPUT_SIZE.toFloat() / src.width,
-            INPUT_SIZE.toFloat() / src.height
-        )
-
-        val nw = (src.width * scale).toInt()
-        val nh = (src.height * scale).toInt()
-
-        val output = Bitmap.createBitmap(INPUT_SIZE, INPUT_SIZE, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(output)
-        canvas.drawRGB(114, 114, 114)
-
-        val padX = (INPUT_SIZE - nw) / 2
-        val padY = (INPUT_SIZE - nh) / 2
-
-        val dst = Rect(padX, padY, padX + nw, padY + nh)
-        canvas.drawBitmap(src, null, dst, null)
-
-        return LetterboxResult(output, scale, padX, padY)
-    }
-
-    private fun preprocess(bitmap: Bitmap) {
-        inputBuffer.rewind()
-        bitmap.getPixels(pixels, 0, INPUT_SIZE, 0, 0, INPUT_SIZE, INPUT_SIZE)
-
-        for (p in pixels) {
-            inputBuffer.putFloat(((p shr 16) and 0xFF) * INV_255)
-            inputBuffer.putFloat(((p shr 8) and 0xFF) * INV_255)
-            inputBuffer.putFloat((p and 0xFF) * INV_255)
-        }
-
-        inputBuffer.rewind()
-    }
-
-    fun detect(bitmap: Bitmap): List<Detection> {
-        val lb = letterbox(bitmap)
-        preprocess(lb.bitmap)
+    fun detect(image: ImageProxy): List<Detection> {
+        val params = preprocessRgbaFast(image)
 
         outputBuffer.rewind()
         interpreter.run(inputBuffer, outputBuffer)
         outputBuffer.rewind()
 
         return parseOutput(
-            bitmap.width,
-            bitmap.height,
-            lb.scale,
-            lb.padX,
-            lb.padY
+            image.width,
+            image.height,
+            params.scale,
+            params.padX,
+            params.padY
         )
     }
 
-    // ============================================================
-    // OUTPUT PARSE
-    // ============================================================
+    // ------------------------------------------------------------
+    // PREPROCESS (RGBA → FLOAT + LETTERBOX)
+    // ------------------------------------------------------------
+
+    private data class LetterboxParams(
+        val scale: Float,
+        val padX: Int,
+        val padY: Int
+    )
+
+    private fun preprocessRgbaFast(image: ImageProxy): LetterboxParams {
+        val plane = image.planes[0]
+        val buffer = plane.buffer
+        val rowStride = plane.rowStride
+
+        val imgW = image.width
+        val imgH = image.height
+
+        val scale = min(
+            INPUT_SIZE.toFloat() / imgW,
+            INPUT_SIZE.toFloat() / imgH
+        )
+
+        val padX = ((INPUT_SIZE - imgW * scale) * 0.5f).toInt()
+        val padY = ((INPUT_SIZE - imgH * scale) * 0.5f).toInt()
+
+        val invScale = 1f / scale
+        val padXf = padX.toFloat()
+        val padYf = padY.toFloat()
+
+        inputBuffer.rewind()
+
+        for (y in 0 until INPUT_SIZE) {
+            val srcY = ((y - padYf) * invScale).toInt()
+            val inY = srcY in 0 until imgH
+            val rowOffset = if (inY) srcY * rowStride else 0
+
+            for (x in 0 until INPUT_SIZE) {
+                val srcX = ((x - padXf) * invScale).toInt()
+
+                if (!inY || srcX !in 0 until imgW) {
+                    val v = 114f * INV_255
+                    inputBuffer.putFloat(v)
+                    inputBuffer.putFloat(v)
+                    inputBuffer.putFloat(v)
+                    continue
+                }
+
+                val idx = rowOffset + srcX * 4
+                val r = buffer.get(idx).toInt() and 0xFF
+                val g = buffer.get(idx + 1).toInt() and 0xFF
+                val b = buffer.get(idx + 2).toInt() and 0xFF
+
+                inputBuffer.putFloat(r * INV_255)
+                inputBuffer.putFloat(g * INV_255)
+                inputBuffer.putFloat(b * INV_255)
+            }
+        }
+
+        inputBuffer.rewind()
+        return LetterboxParams(scale, padX, padY)
+    }
+
+    // ------------------------------------------------------------
+    // POSTPROCESS
+    // ------------------------------------------------------------
 
     private fun parseOutput(
         imgW: Int,
@@ -178,15 +204,10 @@ class YOLO11TFLiteDetector(context: Context) {
 
             if (conf < CONF_THRESHOLD || cls != PHONE_CLASS_ID) return@repeat
 
-            var left = x1 * INPUT_SIZE - padX
-            var top = y1 * INPUT_SIZE - padY
-            var right = x2 * INPUT_SIZE - padX
-            var bottom = y2 * INPUT_SIZE - padY
-
-            left /= scale
-            right /= scale
-            top /= scale
-            bottom /= scale
+            var left = (x1 * INPUT_SIZE - padX) / scale
+            var top = (y1 * INPUT_SIZE - padY) / scale
+            var right = (x2 * INPUT_SIZE - padX) / scale
+            var bottom = (y2 * INPUT_SIZE - padY) / scale
 
             detections.add(
                 Detection(

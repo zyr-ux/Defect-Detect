@@ -52,6 +52,7 @@ class MainFragment : Fragment() {
 
     private val timerHandler = Handler(Looper.getMainLooper())
     private var elapsedSeconds = 0
+
     private val timerRunnable = object : Runnable {
         override fun run() {
             elapsedSeconds++
@@ -69,7 +70,11 @@ class MainFragment : Fragment() {
         analysisExecutor = Executors.newSingleThreadExecutor()
     }
 
-    override fun onCreateView(inflater: LayoutInflater, container: ViewGroup?, savedInstanceState: Bundle?): View {
+    override fun onCreateView(
+        inflater: LayoutInflater,
+        container: ViewGroup?,
+        savedInstanceState: Bundle?
+    ): View {
         _binding = FragmentMainBinding.inflate(inflater, container, false)
         return binding.root
     }
@@ -129,7 +134,7 @@ class MainFragment : Fragment() {
         imageAnalyzer = ImageAnalysis.Builder()
             .setTargetRotation(rotation)
             .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
-            .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_YUV_420_888)
+            .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888) // REQUIRED
             .build().also {
                 it.setAnalyzer(analysisExecutor, ::processImageProxy)
             }
@@ -170,8 +175,8 @@ class MainFragment : Fragment() {
             return
         }
 
-        val bitmap = imageProxy.toBitmap()
-        val detections = tfliteDetector.detect(bitmap)
+        // 🔥 Direct ImageProxy inference (no Bitmap)
+        val detections = tfliteDetector.detect(imageProxy)
 
         val sourceTransform =
             ImageProxyTransformFactory().getOutputTransform(imageProxy)
@@ -200,11 +205,10 @@ class MainFragment : Fragment() {
         imageProxy.close()
     }
 
-
-
     private fun takePhoto() {
         val capture = imageCapture ?: return
-        val name = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(System.currentTimeMillis())
+        val name = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US)
+            .format(System.currentTimeMillis())
 
         val values = ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, "IMG_$name")
@@ -218,21 +222,25 @@ class MainFragment : Fragment() {
             values
         ).build()
 
-        capture.takePicture(options, mainExecutor, object : ImageCapture.OnImageSavedCallback {
-            override fun onError(exception: ImageCaptureException) {
-                Toast.makeText(requireContext(), "Save failed", Toast.LENGTH_SHORT).show()
-            }
-            override fun onImageSaved(output: ImageCapture.OutputFileResults) {
-                Toast.makeText(requireContext(), "Photo saved", Toast.LENGTH_SHORT).show()
-            }
-        })
+        capture.takePicture(options, mainExecutor,
+            object : ImageCapture.OnImageSavedCallback {
+                override fun onError(exception: ImageCaptureException) {
+                    Toast.makeText(requireContext(), "Save failed", Toast.LENGTH_SHORT).show()
+                }
+
+                override fun onImageSaved(output: ImageCapture.OutputFileResults) {
+                    Toast.makeText(requireContext(), "Photo saved", Toast.LENGTH_SHORT).show()
+                }
+            })
     }
 
     private fun startRecording() {
         if (recording != null) return
         val video = videoCapture ?: return
 
-        val name = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(System.currentTimeMillis())
+        val name = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US)
+            .format(System.currentTimeMillis())
+
         val values = ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, "VID_$name")
             put(MediaStore.MediaColumns.MIME_TYPE, "video/mp4")
@@ -245,6 +253,7 @@ class MainFragment : Fragment() {
         ).setContentValues(values).build()
 
         var pending = video.output.prepareRecording(requireContext(), options)
+
         if (permissionsHandler.isGranted(Manifest.permission.RECORD_AUDIO)) {
             try {
                 pending = pending.withAudioEnabled()
@@ -262,6 +271,7 @@ class MainFragment : Fragment() {
                     binding.stopButton.visibility = View.VISIBLE
                     timerHandler.postDelayed(timerRunnable, 1000)
                 }
+
                 is VideoRecordEvent.Finalize -> {
                     stopTimerUI()
                     recording = null
@@ -277,11 +287,12 @@ class MainFragment : Fragment() {
     }
 
     private fun updateControlsVisibility() {
-        val recording = recording != null
+        val recordingActive = recording != null
         binding.captureButton.visibility = if (isVideoMode) View.GONE else View.VISIBLE
-        binding.recordButton.visibility = if (isVideoMode && !recording) View.VISIBLE else View.GONE
-        binding.stopButton.visibility = if (recording) View.VISIBLE else View.GONE
-        binding.timerText.visibility = if (recording) View.VISIBLE else View.GONE
+        binding.recordButton.visibility =
+            if (isVideoMode && !recordingActive) View.VISIBLE else View.GONE
+        binding.stopButton.visibility = if (recordingActive) View.VISIBLE else View.GONE
+        binding.timerText.visibility = if (recordingActive) View.VISIBLE else View.GONE
     }
 
     private fun stopTimerUI() {
