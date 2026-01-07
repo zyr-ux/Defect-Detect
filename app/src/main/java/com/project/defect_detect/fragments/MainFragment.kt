@@ -71,6 +71,7 @@ class MainFragment : Fragment() {
         return binding.root
     }
 
+    @androidx.camera.view.TransformExperimental
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         permissionsHandler = PermissionHandler(this, requireActivity())
         setupButtons()
@@ -100,6 +101,7 @@ class MainFragment : Fragment() {
         }
     }
 
+    @androidx.camera.view.TransformExperimental
     private fun startCamera() {
         val future = ProcessCameraProvider.getInstance(requireContext())
         future.addListener({
@@ -108,6 +110,7 @@ class MainFragment : Fragment() {
         }, mainExecutor)
     }
 
+    @androidx.camera.view.TransformExperimental
     private fun bindUseCases() {
         val provider = cameraProvider ?: return
         provider.unbindAll()
@@ -155,27 +158,27 @@ class MainFragment : Fragment() {
         )
     }
 
+    @androidx.camera.view.TransformExperimental
     private fun processImageProxy(imageProxy: ImageProxy) {
+
+        // RGBA_8888 + setTargetRotation already gives upright pixels
         val bitmap = imageProxy.toBitmap()
+
         val detections = tfliteDetector.detect(bitmap)
 
-        val sourceTransform = ImageProxyTransformFactory().getOutputTransform(imageProxy)
+        val sourceTransform =
+            ImageProxyTransformFactory().getOutputTransform(imageProxy)
 
         activity?.runOnUiThread {
-            val previewTransform = binding.previewView.outputTransform ?: return@runOnUiThread
+            val previewTransform =
+                binding.previewView.outputTransform ?: return@runOnUiThread
+
             val transform = CoordinateTransform(sourceTransform, previewTransform)
 
             val boxes = detections
                 .filter { it.classIndex == 67 }
                 .map {
-                    val sx = imageProxy.width / 640f
-                    val sy = imageProxy.height / 640f
-                    RectF(
-                        it.box.left * sx,
-                        it.box.top * sy,
-                        it.box.right * sx,
-                        it.box.bottom * sy
-                    ).also(transform::mapRect)
+                    RectF(it.box).also(transform::mapRect)
                 }
 
             if (boxes.isNotEmpty()) {
@@ -189,6 +192,8 @@ class MainFragment : Fragment() {
 
         imageProxy.close()
     }
+
+
 
     private fun takePhoto() {
         val capture = imageCapture ?: return
@@ -234,7 +239,11 @@ class MainFragment : Fragment() {
 
         var pending = video.output.prepareRecording(requireContext(), options)
         if (permissionsHandler.isGranted(Manifest.permission.RECORD_AUDIO)) {
-            pending = pending.withAudioEnabled()
+            try {
+                pending = pending.withAudioEnabled()
+            } catch (e: SecurityException) {
+                Log.e("MainFragment", "Audio permission denied", e)
+            }
         }
 
         recording = pending.start(mainExecutor) { event ->

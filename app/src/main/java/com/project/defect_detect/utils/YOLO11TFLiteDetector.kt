@@ -1,8 +1,7 @@
 package com.project.defect_detect.utils
 
 import android.content.Context
-import android.graphics.Bitmap
-import android.graphics.RectF
+import android.graphics.*
 import android.util.Log
 import org.tensorflow.lite.Delegate
 import org.tensorflow.lite.Interpreter
@@ -28,12 +27,14 @@ class YOLO11TFLiteDetector(context: Context) {
     }
 
     private val interpreter: Interpreter
-    private val gpuDelegate: Delegate?
+    private var gpuDelegate: Delegate? = null
 
+    // FLOAT32 input
     private val inputBuffer =
         ByteBuffer.allocateDirect(1 * INPUT_SIZE * INPUT_SIZE * 3 * 4)
             .order(ByteOrder.nativeOrder())
 
+    // FLOAT32 output: (300, 6)
     private val outputBuffer =
         ByteBuffer.allocateDirect(MAX_DETECTIONS * 6 * 4)
             .order(ByteOrder.nativeOrder())
@@ -42,27 +43,31 @@ class YOLO11TFLiteDetector(context: Context) {
         val modelBytes = context.assets.open("yolo11n_int8.tflite").use { it.readBytes() }
         val modelBuffer = ByteBuffer.allocateDirect(modelBytes.size)
             .order(ByteOrder.nativeOrder())
-            .put(modelBytes)
+        modelBuffer.put(modelBytes)
         modelBuffer.rewind()
 
         val options = Interpreter.Options()
+        options.setNumThreads(4)
 
-        // ---------- GPU (SAFE) ----------
-        gpuDelegate = try {
-            val delegate = GpuDelegate()
-            options.addDelegate(delegate)
-            Log.i(TAG, "GPU delegate enabled")
-            delegate
+        try {
+            gpuDelegate = GpuDelegate()
+            options.addDelegate(gpuDelegate)
+            Log.i("executor", "GPU delegate enabled")
         } catch (t: Throwable) {
-            Log.w(TAG, "GPU not available, using CPU", t)
-            null
+            Log.w("executor", "GPU unavailable, using CPU", t)
         }
 
-        options.setNumThreads(4)
         interpreter = Interpreter(modelBuffer, options)
     }
 
-    // ---------------- LETTERBOX ----------------
+    // ---------- ROTATION FIX ----------
+    fun rotateBitmap(bitmap: Bitmap, rotation: Int): Bitmap {
+        if (rotation == 0) return bitmap
+        val matrix = Matrix().apply { postRotate(rotation.toFloat()) }
+        return Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+    }
+
+    // ---------- LETTERBOX ----------
     private data class LetterboxResult(
         val bitmap: Bitmap,
         val scale: Float,
@@ -85,16 +90,17 @@ class YOLO11TFLiteDetector(context: Context) {
         val padX = (INPUT_SIZE - nw) / 2
         val padY = (INPUT_SIZE - nh) / 2
 
-        val canvas = android.graphics.Canvas(output)
+        val canvas = Canvas(output)
         canvas.drawRGB(114, 114, 114)
         canvas.drawBitmap(resized, padX.toFloat(), padY.toFloat(), null)
 
         return LetterboxResult(output, scale, padX, padY)
     }
 
-    // ---------------- PREPROCESS ----------------
+    // ---------- PREPROCESS ----------
     private fun preprocess(bitmap: Bitmap) {
         inputBuffer.rewind()
+
         val pixels = IntArray(INPUT_SIZE * INPUT_SIZE)
         bitmap.getPixels(pixels, 0, INPUT_SIZE, 0, 0, INPUT_SIZE, INPUT_SIZE)
 
@@ -107,16 +113,16 @@ class YOLO11TFLiteDetector(context: Context) {
         inputBuffer.rewind()
     }
 
-    // ---------------- DETECT ----------------
+    // ---------- DETECT ----------
     fun detect(bitmap: Bitmap): List<Detection> {
         val lb = letterbox(bitmap)
         preprocess(lb.bitmap)
 
+        outputBuffer.rewind()
         interpreter.run(inputBuffer, outputBuffer)
         outputBuffer.rewind()
 
         return parseOutput(
-            outputBuffer,
             bitmap.width,
             bitmap.height,
             lb.scale,
@@ -125,9 +131,8 @@ class YOLO11TFLiteDetector(context: Context) {
         )
     }
 
-    // ---------------- PARSE OUTPUT ----------------
+    // ---------- PARSE OUTPUT (MATCHES PYTHON EXACTLY) ----------
     private fun parseOutput(
-        buffer: ByteBuffer,
         imgW: Int,
         imgH: Int,
         scale: Float,
@@ -138,26 +143,43 @@ class YOLO11TFLiteDetector(context: Context) {
         val detections = mutableListOf<Detection>()
 
         repeat(MAX_DETECTIONS) {
-            val x1 = buffer.getFloat()
-            val y1 = buffer.getFloat()
-            val x2 = buffer.getFloat()
-            val y2 = buffer.getFloat()
-            val conf = buffer.getFloat()
-            val cls = buffer.getFloat().toInt()
+            val x1 = outputBuffer.getFloat()
+            val y1 = outputBuffer.getFloat()
+            val x2 = outputBuffer.getFloat()
+            val y2 = outputBuffer.getFloat()
+            val conf = outputBuffer.getFloat()
+            val cls = outputBuffer.getFloat().toInt()
 
             if (conf < CONF_THRESHOLD || cls != PHONE_CLASS_ID) return@repeat
 
-            var l = (x1 * INPUT_SIZE - padX) / scale
-            var t = (y1 * INPUT_SIZE - padY) / scale
-            var r = (x2 * INPUT_SIZE - padX) / scale
-            var b = (y2 * INPUT_SIZE - padY) / scale
+            // --- EXACT PYTHON ORDER ---
+            var left = x1 * INPUT_SIZE
+            var top = y1 * INPUT_SIZE
+            var right = x2 * INPUT_SIZE
+            var bottom = y2 * INPUT_SIZE
 
-            l = l.coerceIn(0f, imgW.toFloat())
-            t = t.coerceIn(0f, imgH.toFloat())
-            r = r.coerceIn(0f, imgW.toFloat())
-            b = b.coerceIn(0f, imgH.toFloat())
+            left -= padX
+            right -= padX
+            top -= padY
+            bottom -= padY
 
-            detections.add(Detection(RectF(l, t, r, b), conf, cls))
+            left /= scale
+            right /= scale
+            top /= scale
+            bottom /= scale
+
+            left = left.coerceIn(0f, imgW.toFloat())
+            top = top.coerceIn(0f, imgH.toFloat())
+            right = right.coerceIn(0f, imgW.toFloat())
+            bottom = bottom.coerceIn(0f, imgH.toFloat())
+
+            detections.add(
+                Detection(
+                    RectF(left, top, right, bottom),
+                    conf,
+                    cls
+                )
+            )
         }
 
         return detections
