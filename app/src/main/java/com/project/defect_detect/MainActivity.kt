@@ -1,12 +1,14 @@
 package com.project.defect_detect
 
+import android.Manifest
 import android.os.Bundle
 import androidx.activity.enableEdgeToEdge
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import com.project.defect_detect.databinding.ActivityMainBinding
-import com.project.defect_detect.fragments.PlaceholderFragment
+import com.project.defect_detect.fragments.MainFragment
+import com.project.defect_detect.utils.PermissionHandler
 
 class MainActivity : AppCompatActivity()
 {
@@ -22,6 +24,7 @@ class MainActivity : AppCompatActivity()
             v.setPadding(systemBars.left, systemBars.top, systemBars.right, systemBars.bottom)
             insets
         }
+
         binding.bottomNav.setOnItemSelectedListener { item ->
             when (item.itemId)
             {
@@ -31,6 +34,7 @@ class MainActivity : AppCompatActivity()
             }
             true
         }
+
         if (savedInstanceState == null)
         {
             binding.bottomNav.selectedItemId = R.id.nav_photo
@@ -41,7 +45,7 @@ class MainActivity : AppCompatActivity()
     {
         supportFragmentManager
             .beginTransaction()
-            .replace(R.id.fragment_container, PlaceholderFragment.newInstance(title))
+            .replace(R.id.fragment_container, MainFragment.newInstance(title))
             .commit()
     }
 }
