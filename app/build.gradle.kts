@@ -42,7 +42,13 @@ android {
 
 dependencies {
 
-    implementation("com.microsoft.onnxruntime:onnxruntime-android:latest.release")
+    // Core TFLite
+    implementation("org.tensorflow:tensorflow-lite:2.14.0")
+    // GPU Delegate and Factory classes
+    implementation("org.tensorflow:tensorflow-lite-gpu:2.14.0")
+    implementation("org.tensorflow:tensorflow-lite-gpu-api:2.14.0")
+    // Support library for metadata and image processing
+    implementation("org.tensorflow:tensorflow-lite-support:0.4.4")
     implementation("com.google.android.gms:play-services-location:21.0.1")
 
     implementation(libs.androidx.core.ktx)

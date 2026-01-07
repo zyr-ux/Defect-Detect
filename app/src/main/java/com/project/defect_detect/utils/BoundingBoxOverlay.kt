@@ -31,9 +31,10 @@ class BoundingBoxOverlay @JvmOverloads constructor(
         style = Paint.Style.FILL
     }
 
-    private var detections: List<YOLO11Detector.Detection> = emptyList()
+    // ✅ unified Detection type
+    private var detections: List<Detection> = emptyList()
 
-    fun updateDetections(newDetections: List<YOLO11Detector.Detection>) {
+    fun updateDetections(newDetections: List<Detection>) {
         detections = newDetections
         invalidate()
     }
@@ -55,14 +56,14 @@ class BoundingBoxOverlay @JvmOverloads constructor(
             val textWidth = textPaint.measureText(label)
             val textHeight = textPaint.textSize
 
-            val textBackgroundRect = RectF(
+            val bgRect = RectF(
                 box.left,
                 box.top - textHeight - 8f,
                 box.left + textWidth + 16f,
                 box.top
             )
-            canvas.drawRect(textBackgroundRect, textBackgroundPaint)
 
+            canvas.drawRect(bgRect, textBackgroundPaint)
             canvas.drawText(label, box.left + 8f, box.top - 8f, textPaint)
         }
     }
