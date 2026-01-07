@@ -1,0 +1,84 @@
+# =========================
+# Gradle
+# =========================
+.gradle/
+**/.gradle/
+**/build/
+!gradle/wrapper/gradle-wrapper.jar
+
+# =========================
+# Android Studio / IntelliJ
+# =========================
+.idea/workspace.xml
+.idea/tasks.xml
+.idea/gradle.xml
+.idea/assetWizardSettings.xml
+.idea/compiler.xml
+.idea/jarRepositories.xml
+.idea/modules.xml
+.idea/.gitignore
+.idea/runConfigurations/
+.idea/dictionaries/
+.idea/libraries/
+.idea/caches/
+.idea/shelf/
+*.iml
+*.iws
+*.ipr
+out/
+.navigation/
+
+# =========================
+# Local configuration
+# =========================
+local.properties
+
+# =========================
+# Secrets & Keystores
+# =========================
+*.jks
+*.keystore
+*.gpg
+key.properties
+secrets.properties
+
+# =========================
+# Build Outputs
+# =========================
+*.apk
+*.apks
+*.aab
+
+# =========================
+# Kotlin / Java
+# =========================
+*.class
+
+# =========================
+# Native / CMake
+# =========================
+.cxx/
+**/.cxx/
+.externalNativeBuild/
+
+# =========================
+# Logs & Analysis
+# =========================
+*.log
+lint/
+lint-results*.xml
+lint-results*.html
+captures/
+test-results/
+*.hprof
+
+# =========================
+# Profiling
+# =========================
+*.prof
+
+# =========================
+# OS Files
+# =========================
+.DS_Store
+Thumbs.db
