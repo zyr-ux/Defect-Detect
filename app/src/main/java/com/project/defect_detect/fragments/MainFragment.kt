@@ -2,7 +2,6 @@ package com.project.defect_detect.fragments
 
 import android.Manifest
 import android.content.ContentValues
-import android.graphics.Bitmap
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -169,18 +168,48 @@ class MainFragment : Fragment() {
         val bitmap = imageProxy.toBitmap()
         val detections = detector.detect(bitmap)
 
-        // Close imageProxy so the next frame can be processed
+        val previewWidth = binding.previewView.width.toFloat()
+        val previewHeight = binding.previewView.height.toFloat()
+        val bitmapWidth = bitmap.width.toFloat()
+        val bitmapHeight = bitmap.height.toFloat()
+
         imageProxy.close()
 
         if (detections.isNotEmpty()) {
-            // Check if any of the detections are "phone" (Class 67)
             val phoneDetected = detections.any { it.label == 67 }
 
             if (phoneDetected) {
                 activity?.runOnUiThread {
-                    // Logic for when a phone is found (e.g., change border color, show text)
-                    Log.d("YOLO", "Phone detected!")
+                    val scaleX = previewWidth / bitmapWidth
+                    val scaleY = previewHeight / bitmapHeight
+
+                    val scaledDetections = detections.map { detection ->
+                        val scaledBox = android.graphics.RectF(
+                            detection.box.left * scaleX,
+                            detection.box.top * scaleY,
+                            detection.box.right * scaleX,
+                            detection.box.bottom * scaleY
+                        )
+                        YOLO11Detector.Detection(scaledBox, detection.confidence, detection.label)
+                    }
+
+                    binding.boundingBoxOverlay.updateDetections(scaledDetections)
+
+                    detections.forEach { detection ->
+                        val box = detection.box
+                        val width = box.right - box.left
+                        val height = box.bottom - box.top
+                        Log.d("YOLO", "Phone detected! Bounding Box - Left: ${box.left}, Top: ${box.top}, Right: ${box.right}, Bottom: ${box.bottom}, Width: $width, Height: $height, Confidence: ${detection.confidence}")
+                    }
                 }
+            } else {
+                activity?.runOnUiThread {
+                    binding.boundingBoxOverlay.clear()
+                }
+            }
+        } else {
+            activity?.runOnUiThread {
+                binding.boundingBoxOverlay.clear()
             }
         }
     }
