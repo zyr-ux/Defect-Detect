@@ -3,12 +3,15 @@ package com.project.defect_detect.utils
 import android.content.Context
 import android.graphics.*
 import android.util.Log
+import androidx.camera.core.ImageProxy
 import org.tensorflow.lite.Delegate
 import org.tensorflow.lite.Interpreter
 import org.tensorflow.lite.gpu.GpuDelegate
 import org.tensorflow.lite.gpu.GpuDelegateFactory
+import org.tensorflow.lite.nnapi.NnApiDelegate
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.concurrent.Executors
 import kotlin.math.min
 
 data class Detection(
@@ -21,24 +24,29 @@ class YOLO11TFLiteDetector(context: Context) {
 
     companion object {
         private const val TAG = "YOLO11"
-        private const val INPUT_SIZE = 640
+        const val INPUT_SIZE = 640
         private const val CONF_THRESHOLD = 0.15f
         private const val PHONE_CLASS_ID = 67
         private const val MAX_DETECTIONS = 300
+        private const val INV_255 = 0.003921569f
     }
 
     private val interpreter: Interpreter
     private var gpuDelegate: Delegate? = null
+    private var nnapiDelegate: Delegate? = null
 
-    // FLOAT32 input
+    private val inferenceExecutor = Executors.newSingleThreadExecutor()
+
+    // Buffers
     private val inputBuffer =
-        ByteBuffer.allocateDirect(1 * INPUT_SIZE * INPUT_SIZE * 3 * 4)
+        ByteBuffer.allocateDirect(INPUT_SIZE * INPUT_SIZE * 3 * 4)
             .order(ByteOrder.nativeOrder())
 
-    // FLOAT32 output: (300, 6)
     private val outputBuffer =
         ByteBuffer.allocateDirect(MAX_DETECTIONS * 6 * 4)
             .order(ByteOrder.nativeOrder())
+
+    private val pixels = IntArray(INPUT_SIZE * INPUT_SIZE)
 
     init {
         val modelBytes = context.assets
@@ -53,12 +61,12 @@ class YOLO11TFLiteDetector(context: Context) {
                 rewind()
             }
 
-        val options = Interpreter.Options()
+        val options = Interpreter.Options().apply {
+            setUseXNNPACK(false)
+            setNumThreads(1)
+        }
 
-        // ❗ REQUIRED: disable XNNPACK or GPU will be ignored
-        options.setUseXNNPACK(false)
-        options.setNumThreads(1) // GPU does not use CPU threads
-
+        // ---------- GPU ----------
         try {
             val gpuOptions = GpuDelegateFactory.Options().apply {
                 setInferencePreference(
@@ -66,27 +74,31 @@ class YOLO11TFLiteDetector(context: Context) {
                 )
                 setPrecisionLossAllowed(true)
             }
-
             gpuDelegate = GpuDelegate(gpuOptions)
-            options.addDelegate(gpuDelegate)
-
-            Log.i(TAG, "GPU delegate ATTACHED")
+            options.addDelegate(gpuDelegate!!)
+            Log.i(TAG, "GPU delegate attached")
         } catch (t: Throwable) {
-            Log.e(TAG, "GPU delegate FAILED, CPU fallback", t)
+            Log.w(TAG, "GPU unavailable")
+        }
+
+        // ---------- NNAPI ----------
+        if (gpuDelegate == null) {
+            try {
+                nnapiDelegate = NnApiDelegate()
+                options.addDelegate(nnapiDelegate!!)
+                Log.i(TAG, "NNAPI delegate attached")
+            } catch (t: Throwable) {
+                Log.w(TAG, "NNAPI unavailable")
+            }
         }
 
         interpreter = Interpreter(modelBuffer, options)
     }
 
+    // ============================================================
+    // BITMAP PATH (UNCHANGED)
+    // ============================================================
 
-    // ---------- ROTATION FIX ----------
-    fun rotateBitmap(bitmap: Bitmap, rotation: Int): Bitmap {
-        if (rotation == 0) return bitmap
-        val matrix = Matrix().apply { postRotate(rotation.toFloat()) }
-        return Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
-    }
-
-    // ---------- LETTERBOX ----------
     private data class LetterboxResult(
         val bitmap: Bitmap,
         val scale: Float,
@@ -103,36 +115,32 @@ class YOLO11TFLiteDetector(context: Context) {
         val nw = (src.width * scale).toInt()
         val nh = (src.height * scale).toInt()
 
-        val resized = Bitmap.createScaledBitmap(src, nw, nh, true)
         val output = Bitmap.createBitmap(INPUT_SIZE, INPUT_SIZE, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(output)
+        canvas.drawRGB(114, 114, 114)
 
         val padX = (INPUT_SIZE - nw) / 2
         val padY = (INPUT_SIZE - nh) / 2
 
-        val canvas = Canvas(output)
-        canvas.drawRGB(114, 114, 114)
-        canvas.drawBitmap(resized, padX.toFloat(), padY.toFloat(), null)
+        val dst = Rect(padX, padY, padX + nw, padY + nh)
+        canvas.drawBitmap(src, null, dst, null)
 
         return LetterboxResult(output, scale, padX, padY)
     }
 
-    // ---------- PREPROCESS ----------
     private fun preprocess(bitmap: Bitmap) {
         inputBuffer.rewind()
-
-        val pixels = IntArray(INPUT_SIZE * INPUT_SIZE)
         bitmap.getPixels(pixels, 0, INPUT_SIZE, 0, 0, INPUT_SIZE, INPUT_SIZE)
 
         for (p in pixels) {
-            inputBuffer.putFloat(((p shr 16) and 0xFF) / 255f)
-            inputBuffer.putFloat(((p shr 8) and 0xFF) / 255f)
-            inputBuffer.putFloat((p and 0xFF) / 255f)
+            inputBuffer.putFloat(((p shr 16) and 0xFF) * INV_255)
+            inputBuffer.putFloat(((p shr 8) and 0xFF) * INV_255)
+            inputBuffer.putFloat((p and 0xFF) * INV_255)
         }
 
         inputBuffer.rewind()
     }
 
-    // ---------- DETECT ----------
     fun detect(bitmap: Bitmap): List<Detection> {
         val lb = letterbox(bitmap)
         preprocess(lb.bitmap)
@@ -150,7 +158,72 @@ class YOLO11TFLiteDetector(context: Context) {
         )
     }
 
-    // ---------- PARSE OUTPUT (MATCHES PYTHON EXACTLY) ----------
+    // ============================================================
+    // YUV PATH (NEW)
+    // ============================================================
+
+    fun detectFromYUV(
+        image: ImageProxy,
+        scale: Float,
+        padX: Int,
+        padY: Int
+    ): List<Detection> {
+
+        preprocessFromYUV(image, scale, padX, padY)
+
+        outputBuffer.rewind()
+        interpreter.run(inputBuffer, outputBuffer)
+        outputBuffer.rewind()
+
+        return parseOutput(
+            image.width,
+            image.height,
+            scale,
+            padX,
+            padY
+        )
+    }
+
+    private fun preprocessFromYUV(
+        image: ImageProxy,
+        scale: Float,
+        padX: Int,
+        padY: Int
+    ) {
+        inputBuffer.rewind()
+
+        val yPlane = image.planes[0]
+        val yBuffer = yPlane.buffer
+        val rowStride = yPlane.rowStride
+
+        val srcW = image.width
+        val srcH = image.height
+
+        for (y in 0 until INPUT_SIZE) {
+            val srcY = ((y - padY) / scale).toInt()
+
+            for (x in 0 until INPUT_SIZE) {
+                val srcX = ((x - padX) / scale).toInt()
+
+                val lum =
+                    if (srcX in 0 until srcW && srcY in 0 until srcH) {
+                        yBuffer.get(srcY * rowStride + srcX).toInt() and 0xFF
+                    } else 0
+
+                val v = lum * INV_255
+                inputBuffer.putFloat(v)
+                inputBuffer.putFloat(v)
+                inputBuffer.putFloat(v)
+            }
+        }
+
+        inputBuffer.rewind()
+    }
+
+    // ============================================================
+    // OUTPUT PARSE (UNCHANGED)
+    // ============================================================
+
     private fun parseOutput(
         imgW: Int,
         imgH: Int,
@@ -159,7 +232,7 @@ class YOLO11TFLiteDetector(context: Context) {
         padY: Int
     ): List<Detection> {
 
-        val detections = mutableListOf<Detection>()
+        val detections = ArrayList<Detection>(8)
 
         repeat(MAX_DETECTIONS) {
             val x1 = outputBuffer.getFloat()
@@ -171,30 +244,24 @@ class YOLO11TFLiteDetector(context: Context) {
 
             if (conf < CONF_THRESHOLD || cls != PHONE_CLASS_ID) return@repeat
 
-            // --- EXACT PYTHON ORDER ---
-            var left = x1 * INPUT_SIZE
-            var top = y1 * INPUT_SIZE
-            var right = x2 * INPUT_SIZE
-            var bottom = y2 * INPUT_SIZE
-
-            left -= padX
-            right -= padX
-            top -= padY
-            bottom -= padY
+            var left = x1 * INPUT_SIZE - padX
+            var top = y1 * INPUT_SIZE - padY
+            var right = x2 * INPUT_SIZE - padX
+            var bottom = y2 * INPUT_SIZE - padY
 
             left /= scale
             right /= scale
             top /= scale
             bottom /= scale
 
-            left = left.coerceIn(0f, imgW.toFloat())
-            top = top.coerceIn(0f, imgH.toFloat())
-            right = right.coerceIn(0f, imgW.toFloat())
-            bottom = bottom.coerceIn(0f, imgH.toFloat())
-
             detections.add(
                 Detection(
-                    RectF(left, top, right, bottom),
+                    RectF(
+                        left.coerceIn(0f, imgW.toFloat()),
+                        top.coerceIn(0f, imgH.toFloat()),
+                        right.coerceIn(0f, imgW.toFloat()),
+                        bottom.coerceIn(0f, imgH.toFloat())
+                    ),
                     conf,
                     cls
                 )
@@ -205,7 +272,9 @@ class YOLO11TFLiteDetector(context: Context) {
     }
 
     fun close() {
+        inferenceExecutor.shutdown()
         interpreter.close()
         gpuDelegate?.close()
+        nnapiDelegate?.close()
     }
 }
