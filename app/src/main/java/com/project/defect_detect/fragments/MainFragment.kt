@@ -2,6 +2,10 @@ package com.project.defect_detect.fragments
 
 import android.Manifest
 import android.content.ContentValues
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
 import android.graphics.RectF
 import android.os.Bundle
 import android.provider.MediaStore
@@ -24,6 +28,7 @@ import java.text.SimpleDateFormat
 import java.util.Locale
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicReference
 
 class MainFragment : Fragment() {
 
@@ -44,6 +49,9 @@ class MainFragment : Fragment() {
 
     private var frameCounter = 0
     private val PROCESS_EVERY_N_FRAMES = 2
+
+    private val latestFrame = AtomicReference<Bitmap?>(null)
+    private val latestDetections = AtomicReference<List<Detection>>(emptyList())
 
     // ----------------------------------------------------------------
     // Fragment lifetime (heavy resources)
@@ -245,6 +253,10 @@ class MainFragment : Fragment() {
         val sourceTransform =
             ImageProxyTransformFactory().getOutputTransform(imageProxy)
 
+        val frameBitmap = imageProxy.toBitmap()
+        latestFrame.set(frameBitmap)
+        latestDetections.set(detections)
+
         activity?.runOnUiThread {
             val previewTransform =
                 localBinding.previewView.outputTransform ?: return@runOnUiThread
@@ -270,6 +282,25 @@ class MainFragment : Fragment() {
     // ----------------------------------------------------------------
     // Image capture
     // ----------------------------------------------------------------
+
+    private fun drawDetectionsOnBitmap(bitmap: Bitmap, detections: List<Detection>): Bitmap {
+        val result = bitmap.copy(bitmap.config ?: Bitmap.Config.ARGB_8888, true)
+        val canvas = Canvas(result)
+        val paint = Paint().apply {
+            color = Color.GREEN
+            style = Paint.Style.STROKE
+            strokeWidth = 3f
+            isAntiAlias = true
+        }
+
+        for (detection in detections) {
+            if (detection.classIndex == 67) {
+                canvas.drawRect(detection.box, paint)
+            }
+        }
+
+        return result
+    }
 
     private fun takePhoto() {
         val capture = imageCapture ?: return
@@ -299,6 +330,27 @@ class MainFragment : Fragment() {
                 }
 
                 override fun onImageSaved(output: ImageCapture.OutputFileResults) {
+                    val frameBitmap = latestFrame.get()
+                    val detections = latestDetections.get()
+
+                    if (frameBitmap != null && detections.isNotEmpty()) {
+                        val annotatedBitmap = drawDetectionsOnBitmap(frameBitmap, detections)
+
+                        try {
+                            val contentResolver = requireActivity().contentResolver
+                            val uri = output.savedUri ?: return
+
+                            val os = contentResolver.openOutputStream(uri)
+                            if (os != null) {
+                                annotatedBitmap.compress(Bitmap.CompressFormat.JPEG, 95, os)
+                                os.close()
+                            }
+                        } catch (_: Exception) {
+                            Toast.makeText(requireContext(), "Failed to add detections", Toast.LENGTH_SHORT).show()
+                            return
+                        }
+                    }
+
                     Toast.makeText(requireContext(), "Photo saved", Toast.LENGTH_SHORT).show()
                 }
             }
