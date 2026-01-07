@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<menu xmlns:android="http://schemas.android.com/apk/res/android">
+    <item
+        android:id="@+id/nav_photo"
+        android:icon="@drawable/baseline_photo_camera_24"
+        android:title="Photo" />
+    <item
+        android:id="@+id/nav_video"
+        android:icon="@drawable/baseline_videocam_24"
+        android:title="Video" />
+    <item
+        android:id="@+id/nav_sentry"
+        android:icon="@drawable/baseline_security_24"
+        android:title="Sentry" />
+</menu>
+
