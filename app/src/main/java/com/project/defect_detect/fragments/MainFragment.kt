@@ -11,14 +11,15 @@ import android.view.ViewGroup
 import android.widget.Toast
 import androidx.camera.core.*
 import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.camera.view.PreviewView
 import androidx.camera.view.transform.CoordinateTransform
 import androidx.camera.view.transform.ImageProxyTransformFactory
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.Fragment
 import com.project.defect_detect.databinding.FragmentMainBinding
+import com.project.defect_detect.utils.Detection
 import com.project.defect_detect.utils.PermissionHandler
 import com.project.defect_detect.utils.YOLO11TFLiteDetector
-import com.project.defect_detect.utils.Detection
 import java.text.SimpleDateFormat
 import java.util.Locale
 import java.util.concurrent.ExecutorService
@@ -30,21 +31,27 @@ class MainFragment : Fragment() {
     private val binding get() = _binding!!
 
     private lateinit var permissionsHandler: PermissionHandler
-    private lateinit var tfliteDetector: YOLO11TFLiteDetector
+    private lateinit var detector: YOLO11TFLiteDetector
     private lateinit var analysisExecutor: ExecutorService
 
-    private var imageCapture: ImageCapture? = null
-    private var imageAnalyzer: ImageAnalysis? = null
     private var cameraProvider: ProcessCameraProvider? = null
+    private var imageAnalyzer: ImageAnalysis? = null
+    private var imageCapture: ImageCapture? = null
 
-    private val mainExecutor by lazy { ContextCompat.getMainExecutor(requireContext()) }
+    private val mainExecutor by lazy {
+        ContextCompat.getMainExecutor(requireContext())
+    }
 
     private var frameCounter = 0
     private val PROCESS_EVERY_N_FRAMES = 2
 
+    // ----------------------------------------------------------------
+    // Fragment lifetime (heavy resources)
+    // ----------------------------------------------------------------
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        tfliteDetector = YOLO11TFLiteDetector(requireContext())
+        detector = YOLO11TFLiteDetector(requireContext())
         analysisExecutor = Executors.newSingleThreadExecutor()
     }
 
@@ -57,62 +64,147 @@ class MainFragment : Fragment() {
         return binding.root
     }
 
+    // ----------------------------------------------------------------
+    // View lifetime
+    // ----------------------------------------------------------------
+
     @androidx.camera.view.TransformExperimental
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
+        // COMPATIBLE = SurfaceView on most devices
+        // We manually clear the surface, so this is fine.
+        binding.previewView.implementationMode =
+            PreviewView.ImplementationMode.COMPATIBLE
+
         permissionsHandler = PermissionHandler(this, requireActivity())
-        setupButtons()
-
-        permissionsHandler.request(Manifest.permission.CAMERA) {
-            granted { startCamera() }
-        }
-    }
-
-    private fun setupButtons() {
         binding.captureButton.setOnClickListener {
             it.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
             takePhoto()
         }
     }
 
+    // ----------------------------------------------------------------
+    // Lifecycle-driven camera control
+    // ----------------------------------------------------------------
+
     @androidx.camera.view.TransformExperimental
-    private fun startCamera() {
+    override fun onResume() {
+        super.onResume()
+        if (!isHidden) {
+            if (permissionsHandler.isGranted(Manifest.permission.CAMERA)) {
+                startCameraWithFade()
+            } else {
+                permissionsHandler.request(Manifest.permission.CAMERA) {
+                    granted { startCameraWithFade() }
+                }
+            }
+        }
+    }
+
+    override fun onPause() {
+        super.onPause()
+        stopCameraAndClearPreview()
+    }
+
+    @androidx.camera.view.TransformExperimental
+    override fun onHiddenChanged(hidden: Boolean) {
+        super.onHiddenChanged(hidden)
+        if (_binding == null) return
+
+        if (hidden) {
+            stopCameraAndClearPreview()
+            binding.boundingBoxOverlay.clear()
+        } else {
+            if (permissionsHandler.isGranted(Manifest.permission.CAMERA)) {
+                startCameraWithFade()
+            } else {
+                permissionsHandler.request(Manifest.permission.CAMERA) {
+                    granted { startCameraWithFade() }
+                }
+            }
+        }
+    }
+
+    // ----------------------------------------------------------------
+    // Camera start / stop
+    // ----------------------------------------------------------------
+
+    @androidx.camera.view.TransformExperimental
+    private fun startCameraWithFade() {
+        val previewView = binding.previewView
+
+        // Prepare view: surface exists, but invisible
+        previewView.alpha = 0f
+        previewView.visibility = View.VISIBLE
+
+        // IMPORTANT: avoid multiple observers
+        previewView.previewStreamState.removeObservers(viewLifecycleOwner)
+
         val future = ProcessCameraProvider.getInstance(requireContext())
         future.addListener({
             cameraProvider = future.get()
-            bindUseCases()
+
+            previewView.post {
+                if (!isHidden && _binding != null) {
+                    bindUseCases()
+
+                    // Fade in only once frames are actually streaming
+                    previewView.previewStreamState.observe(viewLifecycleOwner) { state ->
+                        if (state == PreviewView.StreamState.STREAMING) {
+                            previewView.animate()
+                                .alpha(1f)
+                                .setDuration(200)
+                                .start()
+                        }
+                    }
+                }
+            }
         }, mainExecutor)
     }
+
+    private fun stopCameraAndClearPreview() {
+        binding.previewView.previewStreamState.removeObservers(viewLifecycleOwner)
+        cameraProvider?.unbindAll()
+
+        // Destroy surface -> clears last cached frame
+        _binding?.previewView?.apply {
+            visibility = View.INVISIBLE
+            alpha = 0f
+        }
+    }
+
+    // ----------------------------------------------------------------
+    // Use cases
+    // ----------------------------------------------------------------
 
     @androidx.camera.view.TransformExperimental
     private fun bindUseCases() {
         val provider = cameraProvider ?: return
         provider.unbindAll()
 
-        val rotation = binding.previewView.display?.rotation ?: android.view.Surface.ROTATION_0
+        val rotation =
+            binding.previewView.display?.rotation ?: android.view.Surface.ROTATION_0
 
         val preview = Preview.Builder()
             .setTargetRotation(rotation)
-            .build().also {
-                it.setSurfaceProvider(binding.previewView.surfaceProvider)
-            }
+            .build()
+            .also { it.setSurfaceProvider(binding.previewView.surfaceProvider) }
 
         imageAnalyzer = ImageAnalysis.Builder()
             .setTargetRotation(rotation)
             .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
-            .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888) // REQUIRED
-            .build().also {
-                it.setAnalyzer(analysisExecutor, ::processImageProxy)
-            }
-
-        val group = UseCaseGroup.Builder()
-            .addUseCase(preview)
-            .addUseCase(imageAnalyzer!!)
+            .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888)
+            .build()
+            .also { it.setAnalyzer(analysisExecutor, ::processImageProxy) }
 
         imageCapture = ImageCapture.Builder()
             .setTargetRotation(rotation)
             .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
             .build()
-        group.addUseCase(imageCapture!!)
+
+        val group = UseCaseGroup.Builder()
+            .addUseCase(preview)
+            .addUseCase(imageAnalyzer!!)
+            .addUseCase(imageCapture!!)
 
         binding.previewView.viewPort?.let { group.setViewPort(it) }
 
@@ -123,8 +215,16 @@ class MainFragment : Fragment() {
         )
     }
 
+    // ----------------------------------------------------------------
+    // Image analysis
+    // ----------------------------------------------------------------
+
     @androidx.camera.view.TransformExperimental
     private fun processImageProxy(imageProxy: ImageProxy) {
+        val localBinding = _binding ?: run {
+            imageProxy.close()
+            return
+        }
 
         frameCounter++
         if (frameCounter % PROCESS_EVERY_N_FRAMES != 0) {
@@ -132,40 +232,42 @@ class MainFragment : Fragment() {
             return
         }
 
-        // 🔥 Direct ImageProxy inference (no Bitmap)
-        val detections = tfliteDetector.detect(imageProxy)
-
+        val detections = detector.detect(imageProxy)
         val sourceTransform =
             ImageProxyTransformFactory().getOutputTransform(imageProxy)
 
         activity?.runOnUiThread {
             val previewTransform =
-                binding.previewView.outputTransform ?: return@runOnUiThread
+                localBinding.previewView.outputTransform ?: return@runOnUiThread
 
             val transform = CoordinateTransform(sourceTransform, previewTransform)
 
             val boxes = detections
                 .filter { it.classIndex == 67 }
-                .map {
-                    RectF(it.box).also(transform::mapRect)
-                }
+                .map { RectF(it.box).also(transform::mapRect) }
 
             if (boxes.isNotEmpty()) {
-                binding.boundingBoxOverlay.updateDetections(
-                    boxes.map { rect -> Detection(rect, 1f, 67) }
+                localBinding.boundingBoxOverlay.updateDetections(
+                    boxes.map { Detection(it, 1f, 67) }
                 )
             } else {
-                binding.boundingBoxOverlay.clear()
+                localBinding.boundingBoxOverlay.clear()
             }
         }
 
         imageProxy.close()
     }
 
+    // ----------------------------------------------------------------
+    // Image capture
+    // ----------------------------------------------------------------
+
     private fun takePhoto() {
         val capture = imageCapture ?: return
-        val name = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US)
-            .format(System.currentTimeMillis())
+
+        val name =
+            SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US)
+                .format(System.currentTimeMillis())
 
         val values = ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, "IMG_$name")
@@ -179,31 +281,44 @@ class MainFragment : Fragment() {
             values
         ).build()
 
-        capture.takePicture(options, mainExecutor,
+        capture.takePicture(
+            options,
+            mainExecutor,
             object : ImageCapture.OnImageSavedCallback {
-                override fun onError(exception: ImageCaptureException) {
+                override fun onError(exc: ImageCaptureException) {
                     Toast.makeText(requireContext(), "Save failed", Toast.LENGTH_SHORT).show()
                 }
 
                 override fun onImageSaved(output: ImageCapture.OutputFileResults) {
                     Toast.makeText(requireContext(), "Photo saved", Toast.LENGTH_SHORT).show()
                 }
-            })
+            }
+        )
     }
 
+    // ----------------------------------------------------------------
+    // Cleanup
+    // ----------------------------------------------------------------
+
     override fun onDestroyView() {
-        analysisExecutor.shutdown()
-        tfliteDetector.close()
         cameraProvider?.unbindAll()
         _binding = null
         super.onDestroyView()
+    }
+
+    override fun onDestroy() {
+        analysisExecutor.shutdown()
+        detector.close()
+        super.onDestroy()
     }
 
     companion object {
         private const val ARG_TITLE = "arg_title"
         fun newInstance(title: String) =
             MainFragment().apply {
-                arguments = Bundle().apply { putString(ARG_TITLE, title) }
+                arguments = Bundle().apply {
+                    putString(ARG_TITLE, title)
+                }
             }
     }
 }

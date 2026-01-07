@@ -11,6 +11,10 @@ import com.project.defect_detect.fragments.MainFragment
 class MainActivity : AppCompatActivity()
 {
     private lateinit var binding: ActivityMainBinding
+
+    private lateinit var photoFragment: MainFragment
+    private lateinit var sentryFragment: MainFragment
+
     override fun onCreate(savedInstanceState: Bundle?)
     {
         super.onCreate(savedInstanceState)
@@ -23,11 +27,28 @@ class MainActivity : AppCompatActivity()
             insets
         }
 
+        if (savedInstanceState == null)
+        {
+            photoFragment = MainFragment.newInstance("Photo")
+            sentryFragment = MainFragment.newInstance("Sentry")
+
+            supportFragmentManager.beginTransaction()
+                .add(R.id.fragment_container, photoFragment, "photo")
+                .add(R.id.fragment_container, sentryFragment, "sentry")
+                .hide(sentryFragment)
+                .commit()
+        }
+        else
+        {
+            photoFragment = supportFragmentManager.findFragmentByTag("photo") as MainFragment
+            sentryFragment = supportFragmentManager.findFragmentByTag("sentry") as MainFragment
+        }
+
         binding.bottomNav.setOnItemSelectedListener { item ->
             when (item.itemId)
             {
-                R.id.nav_photo -> loadSection("Photo")
-                R.id.nav_sentry -> loadSection("Sentry")
+                R.id.nav_photo -> switchTo(photoFragment, sentryFragment)
+                R.id.nav_sentry -> switchTo(sentryFragment, photoFragment)
             }
             true
         }
@@ -38,11 +59,11 @@ class MainActivity : AppCompatActivity()
         }
     }
 
-    private fun loadSection(title: String)
+    private fun switchTo(show: MainFragment, hide: MainFragment)
     {
-        supportFragmentManager
-            .beginTransaction()
-            .replace(R.id.fragment_container, MainFragment.newInstance(title))
+        supportFragmentManager.beginTransaction()
+            .hide(hide)
+            .show(show)
             .commit()
     }
 }
