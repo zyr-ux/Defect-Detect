@@ -3,7 +3,6 @@ package com.project.defect_detect.utils
 import android.content.Context
 import android.graphics.*
 import android.util.Log
-import androidx.camera.core.ImageProxy
 import org.tensorflow.lite.Delegate
 import org.tensorflow.lite.Interpreter
 import org.tensorflow.lite.gpu.GpuDelegate
@@ -11,7 +10,6 @@ import org.tensorflow.lite.gpu.GpuDelegateFactory
 import org.tensorflow.lite.nnapi.NnApiDelegate
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import java.util.concurrent.Executors
 import kotlin.math.min
 
 data class Detection(
@@ -34,8 +32,6 @@ class YOLO11TFLiteDetector(context: Context) {
     private val interpreter: Interpreter
     private var gpuDelegate: Delegate? = null
     private var nnapiDelegate: Delegate? = null
-
-    private val inferenceExecutor = Executors.newSingleThreadExecutor()
 
     // Buffers
     private val inputBuffer =
@@ -62,8 +58,8 @@ class YOLO11TFLiteDetector(context: Context) {
             }
 
         val options = Interpreter.Options().apply {
-            setUseXNNPACK(false)
-            setNumThreads(1)
+            setUseXNNPACK(true)
+            setNumThreads(4)
         }
 
         // ---------- GPU ----------
@@ -96,7 +92,7 @@ class YOLO11TFLiteDetector(context: Context) {
     }
 
     // ============================================================
-    // BITMAP PATH (UNCHANGED)
+    // BITMAP PREPROCESSING
     // ============================================================
 
     private data class LetterboxResult(
@@ -159,69 +155,7 @@ class YOLO11TFLiteDetector(context: Context) {
     }
 
     // ============================================================
-    // YUV PATH (NEW)
-    // ============================================================
-
-    fun detectFromYUV(
-        image: ImageProxy,
-        scale: Float,
-        padX: Int,
-        padY: Int
-    ): List<Detection> {
-
-        preprocessFromYUV(image, scale, padX, padY)
-
-        outputBuffer.rewind()
-        interpreter.run(inputBuffer, outputBuffer)
-        outputBuffer.rewind()
-
-        return parseOutput(
-            image.width,
-            image.height,
-            scale,
-            padX,
-            padY
-        )
-    }
-
-    private fun preprocessFromYUV(
-        image: ImageProxy,
-        scale: Float,
-        padX: Int,
-        padY: Int
-    ) {
-        inputBuffer.rewind()
-
-        val yPlane = image.planes[0]
-        val yBuffer = yPlane.buffer
-        val rowStride = yPlane.rowStride
-
-        val srcW = image.width
-        val srcH = image.height
-
-        for (y in 0 until INPUT_SIZE) {
-            val srcY = ((y - padY) / scale).toInt()
-
-            for (x in 0 until INPUT_SIZE) {
-                val srcX = ((x - padX) / scale).toInt()
-
-                val lum =
-                    if (srcX in 0 until srcW && srcY in 0 until srcH) {
-                        yBuffer.get(srcY * rowStride + srcX).toInt() and 0xFF
-                    } else 0
-
-                val v = lum * INV_255
-                inputBuffer.putFloat(v)
-                inputBuffer.putFloat(v)
-                inputBuffer.putFloat(v)
-            }
-        }
-
-        inputBuffer.rewind()
-    }
-
-    // ============================================================
-    // OUTPUT PARSE (UNCHANGED)
+    // OUTPUT PARSE
     // ============================================================
 
     private fun parseOutput(
@@ -272,7 +206,6 @@ class YOLO11TFLiteDetector(context: Context) {
     }
 
     fun close() {
-        inferenceExecutor.shutdown()
         interpreter.close()
         gpuDelegate?.close()
         nnapiDelegate?.close()

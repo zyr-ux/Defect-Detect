@@ -44,6 +44,8 @@ class BoundingBoxOverlay @JvmOverloads constructor(
         invalidate()
     }
 
+    private val bgRect = RectF()
+
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
 
@@ -56,7 +58,7 @@ class BoundingBoxOverlay @JvmOverloads constructor(
             val textWidth = textPaint.measureText(label)
             val textHeight = textPaint.textSize
 
-            val bgRect = RectF(
+            bgRect.set(
                 box.left,
                 box.top - textHeight - 8f,
                 box.left + textWidth + 16f,

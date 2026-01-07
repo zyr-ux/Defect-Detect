@@ -47,6 +47,9 @@ class MainFragment : Fragment() {
     private var isVideoMode = false
     private val mainExecutor by lazy { ContextCompat.getMainExecutor(requireContext()) }
 
+    private var frameCounter = 0
+    private val PROCESS_EVERY_N_FRAMES = 2
+
     private val timerHandler = Handler(Looper.getMainLooper())
     private var elapsedSeconds = 0
     private val timerRunnable = object : Runnable {
@@ -126,7 +129,7 @@ class MainFragment : Fragment() {
         imageAnalyzer = ImageAnalysis.Builder()
             .setTargetRotation(rotation)
             .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
-            .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888)
+            .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_YUV_420_888)
             .build().also {
                 it.setAnalyzer(analysisExecutor, ::processImageProxy)
             }
@@ -161,9 +164,13 @@ class MainFragment : Fragment() {
     @androidx.camera.view.TransformExperimental
     private fun processImageProxy(imageProxy: ImageProxy) {
 
-        // RGBA_8888 + setTargetRotation already gives upright pixels
-        val bitmap = imageProxy.toBitmap()
+        frameCounter++
+        if (frameCounter % PROCESS_EVERY_N_FRAMES != 0) {
+            imageProxy.close()
+            return
+        }
 
+        val bitmap = imageProxy.toBitmap()
         val detections = tfliteDetector.detect(bitmap)
 
         val sourceTransform =
