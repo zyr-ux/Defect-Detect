@@ -2,6 +2,7 @@ package com.project.defect_detect.fragments
 
 import android.Manifest
 import android.content.ContentValues
+import android.graphics.RectF
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -15,6 +16,8 @@ import androidx.camera.core.*
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.video.*
 import androidx.camera.video.VideoCapture
+import androidx.camera.view.transform.CoordinateTransform
+import androidx.camera.view.transform.ImageProxyTransformFactory
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.Fragment
 import com.project.defect_detect.databinding.FragmentMainBinding
@@ -60,7 +63,7 @@ class MainFragment : Fragment() {
         val mode = requireArguments().getString(ARG_TITLE).orEmpty()
         isVideoMode = mode.equals("Video", ignoreCase = true)
 
-        // Initialize detector and background thread for AI processing
+        // Initialize detector and background executor
         detector = YOLO11Detector(requireContext())
         analysisExecutor = Executors.newSingleThreadExecutor()
     }
@@ -115,14 +118,14 @@ class MainFragment : Fragment() {
         val rotation = binding.previewView.display?.rotation ?: android.view.Surface.ROTATION_0
         val cameraSelector = CameraSelector.DEFAULT_BACK_CAMERA
 
-        // 1. Preview Use Case
+        // 1. Preview
         val preview = Preview.Builder()
             .setTargetRotation(rotation)
             .build().also {
                 it.setSurfaceProvider(binding.previewView.surfaceProvider)
             }
 
-        // 2. Image Analysis Use Case (The AI Detection part)
+        // 2. Image Analysis
         imageAnalyzer = ImageAnalysis.Builder()
             .setTargetRotation(rotation)
             .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
@@ -134,29 +137,32 @@ class MainFragment : Fragment() {
                 }
             }
 
-        // 3. Binding based on Mode
+        // 3. Setup UseCaseGroup with ViewPort for alignment
+        val useCaseGroupBuilder = UseCaseGroup.Builder()
+            .addUseCase(preview)
+            .addUseCase(imageAnalyzer!!)
+
+        if (!isVideoMode) {
+            imageCapture = ImageCapture.Builder()
+                .setTargetRotation(rotation)
+                .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
+                .build()
+            useCaseGroupBuilder.addUseCase(imageCapture!!)
+        } else {
+            val recorder = Recorder.Builder()
+                .setQualitySelector(QualitySelector.from(Quality.FHD, FallbackStrategy.higherQualityOrLowerThan(Quality.HD)))
+                .build()
+            videoCapture = VideoCapture.withOutput(recorder)
+            useCaseGroupBuilder.addUseCase(videoCapture!!)
+        }
+
+        // Apply ViewPort from PreviewView (handles center-crop logic)
+        binding.previewView.viewPort?.let {
+            useCaseGroupBuilder.setViewPort(it)
+        }
+
         try {
-            if (!isVideoMode) {
-                imageCapture = ImageCapture.Builder()
-                    .setTargetRotation(rotation)
-                    .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
-                    .build()
-
-                // Bind Preview, Analysis, and Capture for Photo mode
-                provider.bindToLifecycle(
-                    viewLifecycleOwner, cameraSelector, preview, imageCapture, imageAnalyzer
-                )
-            } else {
-                val recorder = Recorder.Builder()
-                    .setQualitySelector(QualitySelector.from(Quality.FHD, FallbackStrategy.higherQualityOrLowerThan(Quality.HD)))
-                    .build()
-                videoCapture = VideoCapture.withOutput(recorder)
-
-                // Bind Preview, Analysis, and Video for Video mode
-                provider.bindToLifecycle(
-                    viewLifecycleOwner, cameraSelector, preview, videoCapture, imageAnalyzer
-                )
-            }
+            provider.bindToLifecycle(viewLifecycleOwner, cameraSelector, useCaseGroupBuilder.build())
         } catch (exc: Exception) {
             Log.e("MainFragment", "Use case binding failed", exc)
         }
@@ -165,53 +171,52 @@ class MainFragment : Fragment() {
     }
 
     private fun processImageProxy(imageProxy: ImageProxy) {
+        // --- BACKGROUND THREAD ---
         val bitmap = imageProxy.toBitmap()
-        val detections = detector.detect(bitmap)
+        val rawDetections = detector.detect(bitmap)
 
-        val previewWidth = binding.previewView.width.toFloat()
-        val previewHeight = binding.previewView.height.toFloat()
-        val bitmapWidth = bitmap.width.toFloat()
-        val bitmapHeight = bitmap.height.toFloat()
+        // Capture metadata needed for coordinate transformation while Proxy is still valid
+        val proxyWidth = imageProxy.width
+        val proxyHeight = imageProxy.height
+        val sourceTransform = ImageProxyTransformFactory().getOutputTransform(imageProxy)
 
-        imageProxy.close()
+        // --- SWITCH TO MAIN THREAD FOR UI ---
+        activity?.runOnUiThread {
+            val previewView = _binding?.previewView ?: return@runOnUiThread
+            val targetTransform = previewView.outputTransform
 
-        if (detections.isNotEmpty()) {
-            val phoneDetected = detections.any { it.label == 67 }
+            if (targetTransform != null) {
+                val coordinateTransform = CoordinateTransform(sourceTransform, targetTransform)
 
-            if (phoneDetected) {
-                activity?.runOnUiThread {
-                    val scaleX = previewWidth / bitmapWidth
-                    val scaleY = previewHeight / bitmapHeight
+                val phoneDetections = rawDetections.filter { it.label == 67 }.map { detection ->
+                    // Map from 640x640 model space to ImageProxy space
+                    val scaleX = proxyWidth / 640f
+                    val scaleY = proxyHeight / 640f
 
-                    val scaledDetections = detections.map { detection ->
-                        val scaledBox = android.graphics.RectF(
-                            detection.box.left * scaleX,
-                            detection.box.top * scaleY,
-                            detection.box.right * scaleX,
-                            detection.box.bottom * scaleY
-                        )
-                        YOLO11Detector.Detection(scaledBox, detection.confidence, detection.label)
-                    }
+                    val mappedBox = RectF(
+                        detection.box.left * scaleX,
+                        detection.box.top * scaleY,
+                        detection.box.right * scaleX,
+                        detection.box.bottom * scaleY
+                    )
 
-                    binding.boundingBoxOverlay.updateDetections(scaledDetections)
+                    // Transform from ImageProxy space to Screen/PreviewView space
+                    coordinateTransform.mapRect(mappedBox)
 
-                    detections.forEach { detection ->
-                        val box = detection.box
-                        val width = box.right - box.left
-                        val height = box.bottom - box.top
-                        Log.d("YOLO", "Phone detected! Bounding Box - Left: ${box.left}, Top: ${box.top}, Right: ${box.right}, Bottom: ${box.bottom}, Width: $width, Height: $height, Confidence: ${detection.confidence}")
-                    }
+                    YOLO11Detector.Detection(mappedBox, detection.confidence, detection.label)
                 }
-            } else {
-                activity?.runOnUiThread {
+
+                // Update UI Overlay
+                if (phoneDetections.isNotEmpty()) {
+                    binding.boundingBoxOverlay.updateDetections(phoneDetections)
+                } else {
                     binding.boundingBoxOverlay.clear()
                 }
             }
-        } else {
-            activity?.runOnUiThread {
-                binding.boundingBoxOverlay.clear()
-            }
         }
+
+        // Important: Close the proxy on the background thread
+        imageProxy.close()
     }
 
     private fun takePhoto() {
@@ -296,7 +301,9 @@ class MainFragment : Fragment() {
 
     private fun stopTimerUI() {
         timerHandler.removeCallbacks(timerRunnable)
-        binding.timerText.visibility = View.GONE
+        if (_binding != null) {
+            binding.timerText.visibility = View.GONE
+        }
     }
 
     override fun onDestroyView() {
