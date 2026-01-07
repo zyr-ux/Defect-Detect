@@ -283,6 +283,12 @@ class MainFragment : Fragment() {
     // Image capture
     // ----------------------------------------------------------------
 
+    private fun rotateClockwise(bitmap: Bitmap): Bitmap {
+        val matrix = android.graphics.Matrix()
+        matrix.postRotate(90f)
+        return Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+    }
+
     private fun drawDetectionsOnBitmap(bitmap: Bitmap, detections: List<Detection>): Bitmap {
         val result = bitmap.copy(bitmap.config ?: Bitmap.Config.ARGB_8888, true)
         val canvas = Canvas(result)
@@ -335,6 +341,7 @@ class MainFragment : Fragment() {
 
                     if (frameBitmap != null && detections.isNotEmpty()) {
                         val annotatedBitmap = drawDetectionsOnBitmap(frameBitmap, detections)
+                        val rotatedBitmap = rotateClockwise(annotatedBitmap)
 
                         try {
                             val contentResolver = requireActivity().contentResolver
@@ -342,7 +349,7 @@ class MainFragment : Fragment() {
 
                             val os = contentResolver.openOutputStream(uri)
                             if (os != null) {
-                                annotatedBitmap.compress(Bitmap.CompressFormat.JPEG, 95, os)
+                                rotatedBitmap.compress(Bitmap.CompressFormat.JPEG, 95, os)
                                 os.close()
                             }
                         } catch (_: Exception) {
