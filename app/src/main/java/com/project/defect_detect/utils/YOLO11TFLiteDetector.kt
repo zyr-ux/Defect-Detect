@@ -131,6 +131,7 @@ class YOLO11TFLiteDetector(context: Context) {
         val plane = image.planes[0]
         val buffer = plane.buffer
         val rowStride = plane.rowStride
+        val pixelStride = plane.pixelStride
 
         val imgW = image.width
         val imgH = image.height
@@ -149,6 +150,10 @@ class YOLO11TFLiteDetector(context: Context) {
 
         inputBuffer.rewind()
 
+        val v114 = 114f * INV_255
+        val prevOrder = buffer.order()
+        buffer.order(ByteOrder.LITTLE_ENDIAN)
+
         for (y in 0 until INPUT_SIZE) {
             val srcY = ((y - padYf) * invScale).toInt()
             val inY = srcY in 0 until imgH
@@ -158,24 +163,34 @@ class YOLO11TFLiteDetector(context: Context) {
                 val srcX = ((x - padXf) * invScale).toInt()
 
                 if (!inY || srcX !in 0 until imgW) {
-                    val v = 114f * INV_255
-                    inputBuffer.putFloat(v)
-                    inputBuffer.putFloat(v)
-                    inputBuffer.putFloat(v)
+                    inputBuffer.putFloat(v114)
+                    inputBuffer.putFloat(v114)
+                    inputBuffer.putFloat(v114)
                     continue
                 }
 
-                val idx = rowOffset + srcX * 4
-                val r = buffer.get(idx).toInt() and 0xFF
-                val g = buffer.get(idx + 1).toInt() and 0xFF
-                val b = buffer.get(idx + 2).toInt() and 0xFF
+                val idx = rowOffset + srcX * pixelStride
 
-                inputBuffer.putFloat(r * INV_255)
-                inputBuffer.putFloat(g * INV_255)
-                inputBuffer.putFloat(b * INV_255)
+                if (pixelStride == 4) {
+                    val p = buffer.getInt(idx)
+                    val r = p and 0xFF
+                    val g = (p ushr 8) and 0xFF
+                    val b = (p ushr 16) and 0xFF
+                    inputBuffer.putFloat(r * INV_255)
+                    inputBuffer.putFloat(g * INV_255)
+                    inputBuffer.putFloat(b * INV_255)
+                } else {
+                    val r = buffer.get(idx).toInt() and 0xFF
+                    val g = buffer.get(idx + 1).toInt() and 0xFF
+                    val b = buffer.get(idx + 2).toInt() and 0xFF
+                    inputBuffer.putFloat(r * INV_255)
+                    inputBuffer.putFloat(g * INV_255)
+                    inputBuffer.putFloat(b * INV_255)
+                }
             }
         }
 
+        buffer.order(prevOrder)
         inputBuffer.rewind()
         return LetterboxParams(scale, padX, padY)
     }
@@ -204,10 +219,10 @@ class YOLO11TFLiteDetector(context: Context) {
 
             if (conf < CONF_THRESHOLD || cls != PHONE_CLASS_ID) return@repeat
 
-            var left = (x1 * INPUT_SIZE - padX) / scale
-            var top = (y1 * INPUT_SIZE - padY) / scale
-            var right = (x2 * INPUT_SIZE - padX) / scale
-            var bottom = (y2 * INPUT_SIZE - padY) / scale
+            val left = (x1 * INPUT_SIZE - padX) / scale
+            val top = (y1 * INPUT_SIZE - padY) / scale
+            val right = (x2 * INPUT_SIZE - padX) / scale
+            val bottom = (y2 * INPUT_SIZE - padY) / scale
 
             detections.add(
                 Detection(
