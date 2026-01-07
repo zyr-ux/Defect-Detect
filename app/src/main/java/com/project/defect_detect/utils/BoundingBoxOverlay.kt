@@ -1,4 +1,4 @@
-package com.project.defect_detect.views
+package com.project.defect_detect.utils
 
 import android.content.Context
 import android.graphics.Canvas
@@ -7,7 +7,6 @@ import android.graphics.Paint
 import android.graphics.RectF
 import android.util.AttributeSet
 import android.view.View
-import com.project.defect_detect.utils.YOLO11Detector
 
 class BoundingBoxOverlay @JvmOverloads constructor(
     context: Context,
@@ -68,4 +67,3 @@ class BoundingBoxOverlay @JvmOverloads constructor(
         }
     }
 }
-
