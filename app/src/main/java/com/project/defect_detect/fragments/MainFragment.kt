@@ -76,9 +76,18 @@ class MainFragment : Fragment() {
             PreviewView.ImplementationMode.COMPATIBLE
 
         permissionsHandler = PermissionHandler(this, requireActivity())
-        binding.captureButton.setOnClickListener {
-            it.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
-            takePhoto()
+
+        val mode = arguments?.getString(ARG_TITLE, "Photo") ?: "Photo"
+        val isPhotoMode = mode == "Photo"
+
+        if (isPhotoMode) {
+            binding.captureButton.visibility = View.VISIBLE
+            binding.captureButton.setOnClickListener {
+                it.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
+                takePhoto()
+            }
+        } else {
+            binding.captureButton.visibility = View.GONE
         }
     }
 
