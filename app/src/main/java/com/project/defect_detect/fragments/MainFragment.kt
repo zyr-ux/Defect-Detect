@@ -38,7 +38,6 @@ class MainFragment : Fragment() {
     private lateinit var permissionsHandler: PermissionHandler
     private lateinit var detector: YOLO11TFLiteDetector
     private lateinit var analysisExecutor: ExecutorService
-
     private var cameraProvider: ProcessCameraProvider? = null
     private var imageAnalyzer: ImageAnalysis? = null
     private var imageCapture: ImageCapture? = null
